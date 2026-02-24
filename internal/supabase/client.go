@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"excel-to-postgres-import/internal/db"
-	"excel-to-postgres-import/internal/destination"
 )
 
 // Client 使用 Supabase REST API（PostgREST），无需 Postgres 连接串
@@ -295,5 +294,3 @@ func (c *Client) ExecUpsert(ctx context.Context, schema, table string, dbCols []
 	}
 }
 
-// 确保 *Client 实现 destination.Driver（store driver）
-var _ destination.Driver = (*Client)(nil)

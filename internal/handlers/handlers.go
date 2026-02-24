@@ -6,25 +6,24 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"excel-to-postgres-import/internal/destination"
 	"excel-to-postgres-import/internal/excel"
 	"excel-to-postgres-import/internal/importengine"
 	"excel-to-postgres-import/internal/models"
+	"excel-to-postgres-import/internal/uploadstore"
 )
 
 type Handlers struct {
-	Store          *destination.Store // 当前 destination store（持有 Driver）
-	Engine         *importengine.Engine
-	uploadDir      string
-	templatesPath  string
-	workbooks      map[string]*excel.Workbook
-	workbooksMu    sync.RWMutex
+	Store         *destination.Store   // 当前 destination store（持有 Driver）
+	UploadStore   *uploadstore.Store   // 上传文件使用的存储（mem/local/s3）
+	Engine        *importengine.Engine
+	uploadDir     string
+	templatesPath string
 }
 
-func New(store *destination.Store, uploadDir, templatesPath string) *Handlers {
+func New(store *destination.Store, uploadStore *uploadstore.Store, uploadDir, templatesPath string) *Handlers {
 	if uploadDir == "" {
 		uploadDir = filepath.Join(os.TempDir(), "excel-import")
 	}
@@ -34,10 +33,10 @@ func New(store *destination.Store, uploadDir, templatesPath string) *Handlers {
 	}
 	return &Handlers{
 		Store:         store,
+		UploadStore:   uploadStore,
 		Engine:        importengine.New(),
 		uploadDir:     uploadDir,
 		templatesPath: templatesPath,
-		workbooks:     make(map[string]*excel.Workbook),
 	}
 }
 
@@ -66,9 +65,10 @@ func (h *Handlers) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fileKey := time.Now().Format("20060102150405") + "-" + randomID(8)
-	h.workbooksMu.Lock()
-	h.workbooks[fileKey] = wb
-	h.workbooksMu.Unlock()
+	if err := h.UploadStore.Driver.Save(r.Context(), fileKey, wb); err != nil {
+		http.Error(w, "store workbook: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	type sheetInfo struct {
 		Headers  []string `json:"headers"`
@@ -130,10 +130,8 @@ func (h *Handlers) Execute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.workbooksMu.RLock()
-	wb := h.workbooks[req.FileKey]
-	h.workbooksMu.RUnlock()
-	if wb == nil {
+	wb, err := h.UploadStore.Driver.Load(r.Context(), req.FileKey)
+	if err != nil || wb == nil {
 		http.Error(w, "file not found or expired", http.StatusNotFound)
 		return
 	}

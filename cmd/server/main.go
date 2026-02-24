@@ -8,6 +8,7 @@ import (
 
 	"excel-to-postgres-import/internal/destination" // 含 postgres、supabase 等 store drivers 的 init 注册
 	"excel-to-postgres-import/internal/handlers"
+	"excel-to-postgres-import/internal/uploadstore"
 )
 
 func main() {
@@ -30,7 +31,12 @@ func main() {
 		templatesPath = filepath.Join(uploadDir, "templates.json")
 	}
 
-	h := handlers.New(store, uploadDir, templatesPath)
+	uploadStore, err := uploadstore.NewStore()
+	if err != nil {
+		log.Fatalf("upload store: %v", err)
+	}
+
+	h := handlers.New(store, uploadStore, uploadDir, templatesPath)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/config", h.GetConfig)

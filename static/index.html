@@ -19,10 +19,11 @@
     th, td { border: 1px solid #e2e8f0; padding: 6px 10px; text-align: left; }
     th { background: #f1f5f9; }
     .preview-table { max-height: 300px; overflow: auto; }
-    .mapping-row { display: flex; gap: 12px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
-    .mapping-row select { max-width: 140px; }
-    .mapping-row input.transform-default { max-width: 120px; }
-    .templates-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+    .mapping-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+    .mapping-table th, .mapping-table td { border: 1px solid #e2e8f0; padding: 6px 10px; }
+    .mapping-table th { background: #f8fafc; text-align: left; }
+    .mapping-table select { width: 100%; max-width: none; }
+    .templates-bar { display: none; }
     .msg { margin: 8px 0; padding: 8px; border-radius: 6px; }
     .msg.ok { background: #dcfce7; color: #166534; }
     .msg.err { background: #fee2e2; color: #991b1b; }
@@ -33,8 +34,6 @@
     .table-mapping-block h4 { margin: 0 0 8px; font-size: 14px; }
     .dest-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
     .dest-bar select { max-width: 280px; }
-    .transform-cell { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-    .checkbox-label { display: inline-flex; align-items: center; gap: 6px; margin: 8px 0; }
   </style>
 </head>
 <body>
@@ -42,13 +41,7 @@
   <p>驱动由环境变量二选一配置（Postgres 或 Supabase）。Tables/Columns 与 Create/Insert/Upsert 均在当前驱动下执行。</p>
 
   <section>
-    <h2>1. 当前驱动</h2>
-    <p id="driverInfo">加载中…</p>
-    <p class="msg" style="font-size:12px; color:#64748b;">由服务端 env 配置：<code>DRIVER=postgres</code> + <code>DATABASE_URL</code> 或 <code>DRIVER=supabase</code> + <code>SUPABASE_DATABASE_URL</code></p>
-  </section>
-
-  <section>
-    <h2>2. 上传 Excel</h2>
+    <h2>1. 上传 Excel</h2>
     <input type="file" id="file" accept=".xlsx,.xls">
     <button type="button" id="btnUpload">上传并解析</button>
     <div id="uploadMsg" class="msg" style="display:none;"></div>
@@ -59,17 +52,8 @@
   </section>
 
   <section id="sectionMapping" style="display:none;">
-    <h2>2. Mapping &amp; Transformation（可选）</h2>
-    <p>核对列映射，并为每列设置转换（trim / 大写 / 小写 / 默认值）。可勾选「表不存在时自动创建」。</p>
-    <div class="templates-bar">
-      <label>导入模板：</label>
-      <select id="templateSelect">
-        <option value="">-- 新建 --</option>
-      </select>
-      <button type="button" id="btnLoadTemplate" class="secondary">加载</button>
-      <button type="button" id="btnSaveTemplate" class="secondary">保存为模板</button>
-      <button type="button" id="btnAutoMap" class="secondary">自动分析建议</button>
-    </div>
+    <h2>2. 映射配置</h2>
+    <p>选择目标表，并配置「Excel 列 → 数据库列」的映射。</p>
     <div id="mappingContainer"></div>
     <button type="button" id="btnAddTable">+ 添加一张表的映射</button>
   </section>
@@ -145,33 +129,25 @@
       document.getElementById('sectionExecute').style.display = 'block';
       const container = document.getElementById('mappingContainer');
       if (sheetMappings.length === 0) {
-        sheetMappings = [{ tableName: '', mode: 'create', keyColumns: [], columnMap: {}, transforms: {}, autoCreateTable: false }];
+        sheetMappings = [{ tableName: '', mode: 'create', keyColumns: [], columnMap: {} }];
       }
       const headers = workbook?.[currentSheetName]?.headers || [];
       container.innerHTML = sheetMappings.map((m, idx) => {
         const tableOpts = tables.map(t => `<option value="${escapeHtml(t.schema + '.' + t.table)}" ${(t.schema + '.' + t.table) === m.tableName ? 'selected' : ''}>${t.schema}.${t.table}</option>`).join('');
-        const transformOpts = '<option value="">无</option><option value="trim">Trim</option><option value="upper">大写</option><option value="lower">小写</option><option value="default">默认值</option>';
-        const mapHtml = headers.map(h => {
-          const tr = (m.transforms || {})[h] || {};
-          const defVal = (tr.defaultValue != null ? tr.defaultValue : '');
+        const rows = headers.map(h => {
           return `
-          <div class="mapping-row">
-            <span style="min-width:100px">${escapeHtml(h)}</span>
-            <select data-excel="${escapeAttr(h)}" data-idx="${idx}" class="dbColSelect"> <option value="">-- 不导入 --</option> </select>
-            <label class="transform-cell">
-              <span>转换:</span>
-              <select data-excel="${escapeAttr(h)}" data-idx="${idx}" class="transformSelect">${transformOpts}</select>
-              <input type="text" data-excel="${escapeAttr(h)}" data-idx="${idx}" class="transform-default" placeholder="默认值" value="${escapeAttr(defVal)}" style="display:none">
-            </label>
-          </div>`;
+            <tr>
+              <td style="width: 40%;">${escapeHtml(h)}</td>
+              <td>
+                <select data-excel="${escapeAttr(h)}" data-idx="${idx}" class="dbColSelect">
+                  <option value="">-- 不导入 --</option>
+                </select>
+              </td>
+            </tr>`;
         }).join('');
         return `
           <div class="table-mapping-block" data-idx="${idx}">
             <h4>表 ${idx + 1}</h4>
-            <label class="checkbox-label">
-              <input type="checkbox" class="autoCreateCheck" data-idx="${idx}" ${m.autoCreateTable ? 'checked' : ''}>
-              表不存在时自动创建（Hevo-style）
-            </label>
             <label>目标表</label>
             <select class="tableSelect" data-idx="${idx}">${tableOpts}</select>
             <label>模式</label>
@@ -180,8 +156,18 @@
               <option value="update" ${m.mode === 'update' ? 'selected' : ''}>更新(Update)</option>
               <option value="upsert" ${m.mode === 'upsert' ? 'selected' : ''}>UPSERT</option>
             </select>
-            <label>列映射与转换（Excel 列 → 数据库列 + 转换）</label>
-            <div class="column-maps" data-idx="${idx}">${mapHtml}</div>
+            <label>列映射（Excel 列 → 数据库列）</label>
+            <table class="mapping-table" data-idx="${idx}">
+              <thead>
+                <tr>
+                  <th>Excel 列</th>
+                  <th>数据库列</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rows}
+              </tbody>
+            </table>
             <button type="button" class="btnRemoveTable" data-idx="${idx}">移除</button>
           </div>`;
       }).join('');
@@ -191,32 +177,12 @@
         if (!block) return;
         block.querySelector('.tableSelect').onchange = () => { sheetMappings[idx].tableName = block.querySelector('.tableSelect').value; loadColumnsForBlock(idx); };
         block.querySelector('.modeSelect').onchange = () => { sheetMappings[idx].mode = block.querySelector('.modeSelect').value; };
-        block.querySelector('.autoCreateCheck').onchange = () => { sheetMappings[idx].autoCreateTable = block.querySelector('.autoCreateCheck').checked; };
         block.querySelectorAll('.dbColSelect').forEach(sel => {
           const excelCol = sel.dataset.excel;
           sel.onchange = () => {
             if (!sheetMappings[idx].columnMap) sheetMappings[idx].columnMap = {};
             if (sel.value) sheetMappings[idx].columnMap[excelCol] = sel.value;
             else delete sheetMappings[idx].columnMap[excelCol];
-          };
-        });
-        block.querySelectorAll('.transformSelect').forEach(sel => {
-          const excelCol = sel.dataset.excel;
-          sel.onchange = () => {
-            if (!sheetMappings[idx].transforms) sheetMappings[idx].transforms = {};
-            const kind = sel.value;
-            sheetMappings[idx].transforms[excelCol] = { kind: kind || 'none', defaultValue: (sheetMappings[idx].transforms[excelCol] || {}).defaultValue || '' };
-            const row = sel.closest('.mapping-row');
-            const defInput = row.querySelector('.transform-default');
-            if (defInput) defInput.style.display = kind === 'default' ? 'inline-block' : 'none';
-          };
-        });
-        block.querySelectorAll('.transform-default').forEach(input => {
-          input.onchange = input.oninput = () => {
-            const excelCol = input.dataset.excel;
-            if (!sheetMappings[idx].transforms) sheetMappings[idx].transforms = {};
-            if (!sheetMappings[idx].transforms[excelCol]) sheetMappings[idx].transforms[excelCol] = { kind: 'default', defaultValue: '' };
-            sheetMappings[idx].transforms[excelCol].defaultValue = input.value;
           };
         });
         block.querySelector('.btnRemoveTable')?.addEventListener('click', () => {
@@ -226,19 +192,6 @@
       });
 
       sheetMappings.forEach((_, idx) => loadColumnsForBlock(idx));
-      container.querySelectorAll('.transformSelect').forEach(sel => {
-        const idx = sel.dataset.idx;
-        const excelCol = sel.dataset.excel;
-        const tr = (sheetMappings[Number(idx)] || {}).transforms || {};
-        const t = tr[excelCol];
-        if (t?.kind) sel.value = t.kind;
-        const row = sel.closest('.mapping-row');
-        const defInput = row?.querySelector('.transform-default');
-        if (defInput) {
-          if (t?.defaultValue != null) defInput.value = t.defaultValue;
-          defInput.style.display = (t?.kind === 'default') ? 'inline-block' : 'none';
-        }
-      });
     }
 
     async function loadColumnsForBlock(idx) {
@@ -259,104 +212,8 @@
     }
 
     document.getElementById('btnAddTable').onclick = () => {
-      sheetMappings.push({ tableName: '', mode: 'create', keyColumns: [], columnMap: {}, transforms: {}, autoCreateTable: false });
+      sheetMappings.push({ tableName: '', mode: 'create', keyColumns: [], columnMap: {} });
       renderMappingUI();
-    };
-
-    document.getElementById('btnAutoMap').onclick = () => {
-      const headers = workbook?.[currentSheetName]?.headers || [];
-      if (!headers.length) return;
-      const suggestions = {};
-      headers.forEach(h => {
-        const lower = (h || '').toLowerCase();
-        if (lower.endsWith('_id')) {
-          const base = lower.replace(/_id$/, '');
-          const tableName = base + 's';
-          if (!suggestions[tableName]) suggestions[tableName] = [];
-          suggestions[tableName].push({ excel: h, db: h });
-        } else {
-          const col = (h || '').replace(/\s/g, '_').toLowerCase();
-          if (!suggestions['data']) suggestions['data'] = [];
-          suggestions['data'].push({ excel: h, db: col });
-        }
-      });
-      const tableNames = Object.keys(suggestions).filter(k => tables.some(t => (t.schema + '.' + t.table).includes(k) || t.table === k));
-      if (tableNames.length) {
-        sheetMappings = tableNames.map(tn => {
-          const match = tables.find(t => t.table === tn || (t.schema + '.' + t.table) === tn);
-          const fullName = match ? match.schema + '.' + match.table : 'public.' + tn;
-          const pairs = suggestions[tn] || [];
-          const columnMap = {}; pairs.forEach(p => { columnMap[p.excel] = p.db; });
-          return { tableName: fullName, mode: 'create', keyColumns: [], columnMap, transforms: {}, autoCreateTable: false };
-        });
-      } else {
-        sheetMappings = [{ tableName: tables[0] ? tables[0].schema + '.' + tables[0].table : '', mode: 'create', keyColumns: [], columnMap: {}, transforms: {}, autoCreateTable: false }];
-      }
-      renderMappingUI();
-      showMsg('uploadMsg', '已根据表头生成映射建议，请核对并选择目标表', false);
-    };
-
-    async function refreshTemplates() {
-      const r = await fetch(API + '/api/templates');
-      const list = r.ok ? await r.json() : [];
-      const sel = document.getElementById('templateSelect');
-      const cur = sel.value;
-      sel.innerHTML = '<option value="">-- 新建 --</option>' + list.map(t => `<option value="${t.id}">${escapeHtml(t.name)}</option>`).join('');
-      if (cur) sel.value = cur;
-    }
-    refreshTemplates();
-
-    document.getElementById('btnLoadTemplate').onclick = async () => {
-      const id = document.getElementById('templateSelect').value;
-      if (!id) return;
-      const r = await fetch(API + '/api/templates/get?id=' + encodeURIComponent(id));
-      const t = await r.json();
-      if (!r.ok) { showMsg('uploadMsg', '加载失败', true); return; }
-      const sheet = (t.sheets || [])[0];
-      if (sheet) {
-        currentSheetName = sheet.sheetName;
-        sheetMappings = (sheet.tableMappings || []).map(tm => ({
-          tableName: tm.tableName,
-          mode: tm.mode || 'create',
-          keyColumns: tm.keyColumns || [],
-          columnMap: tm.columnMap || {},
-          transforms: tm.transforms || {},
-          autoCreateTable: !!tm.autoCreateTable
-        }));
-        if (workbook && currentSheetName) {
-          document.querySelectorAll('.sheet-tab').forEach(b => { b.classList.toggle('active', b.dataset.sheet === currentSheetName); });
-          loadTables().then(() => renderMappingUI());
-        }
-      }
-      showMsg('uploadMsg', '已加载模板: ' + t.name, false);
-    };
-
-    document.getElementById('btnSaveTemplate').onclick = async () => {
-      const name = prompt('模板名称', '');
-      if (!name) return;
-      const template = {
-        name,
-        sheets: [{
-          sheetName: currentSheetName,
-          tableMappings: sheetMappings.map(m => ({
-            tableName: m.tableName,
-            mode: m.mode,
-            keyColumns: m.keyColumns || [],
-            columnMap: m.columnMap || {},
-            transforms: m.transforms || {},
-            autoCreateTable: !!m.autoCreateTable
-          }))
-        }]
-      };
-      const r = await fetch(API + '/api/templates/save', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(template)
-      });
-      const data = await r.json();
-      if (!r.ok) { showMsg('uploadMsg', '保存失败: ' + (data?.message || JSON.stringify(data)), true); return; }
-      await refreshTemplates();
-      showMsg('uploadMsg', '模板已保存', false);
     };
 
     document.getElementById('btnExecute').onclick = async () => {
@@ -369,9 +226,7 @@
             tableName: m.tableName,
             mode: m.mode,
             keyColumns: m.keyColumns || [],
-            columnMap: m.columnMap || {},
-            transforms: m.transforms || {},
-            autoCreateTable: !!m.autoCreateTable
+            columnMap: m.columnMap || {}
           }))
         }]
       };
