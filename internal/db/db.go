@@ -132,16 +132,37 @@ func (d *DB) CreateTableIfNotExists(ctx context.Context, schema, table string, c
 }
 
 // ExecInsert 单行插入（供 target 接口）
-func (d *DB) ExecInsert(ctx context.Context, schema, table string, dbCols []string, rowArgs []interface{}) error {
+// returning 指定需要返回的列名（例如自增 id）；当 returning 为空时不返回任何列。
+func (d *DB) ExecInsert(ctx context.Context, schema, table string, dbCols []string, rowArgs []interface{}, returning []string) (map[string]interface{}, error) {
 	quoted := QualifiedName(schema, table)
 	cols := strings.Join(quoteCols(dbCols), ", ")
 	placeholders := make([]string, len(dbCols))
 	for i := range dbCols {
 		placeholders[i] = fmt.Sprintf("$%d", i+1)
 	}
-	query := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", quoted, cols, strings.Join(placeholders, ","))
-	_, err := d.Pool.Exec(ctx, query, rowArgs...)
-	return err
+	var query string
+	if len(returning) > 0 {
+		query = fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) RETURNING %s", quoted, cols, strings.Join(placeholders, ","), strings.Join(quoteCols(returning), ", "))
+	} else {
+		query = fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", quoted, cols, strings.Join(placeholders, ","))
+	}
+	if len(returning) == 0 {
+		_, err := d.Pool.Exec(ctx, query, rowArgs...)
+		return nil, err
+	}
+	row := d.Pool.QueryRow(ctx, query, rowArgs...)
+	dest := make([]interface{}, len(returning))
+	for i := range returning {
+		dest[i] = new(interface{})
+	}
+	if err := row.Scan(dest...); err != nil {
+		return nil, err
+	}
+	out := make(map[string]interface{}, len(returning))
+	for i, col := range returning {
+		out[col] = *(dest[i].(*interface{}))
+	}
+	return out, nil
 }
 
 // ExecUpdate 单行更新（供 target 接口），返回影响行数
@@ -173,29 +194,51 @@ func (d *DB) ExecUpdate(ctx context.Context, schema, table string, dbCols []stri
 	return int(tag.RowsAffected()), nil
 }
 
-// ExecUpsert 单行 upsert（先 insert，冲突则 update），返回是否为新插入
-func (d *DB) ExecUpsert(ctx context.Context, schema, table string, dbCols []string, keyCols []string, rowArgs []interface{}) (created bool, err error) {
+// ExecUpsert 单行 upsert（先 insert，冲突则 update），返回是否为新插入以及可选返回列
+func (d *DB) ExecUpsert(ctx context.Context, schema, table string, dbCols []string, keyCols []string, rowArgs []interface{}, returning []string) (created bool, returned map[string]interface{}, err error) {
 	quoted := QualifiedName(schema, table)
 	cols := strings.Join(quoteCols(dbCols), ", ")
 	placeholders := make([]string, len(dbCols))
 	for i := range dbCols {
 		placeholders[i] = fmt.Sprintf("$%d", i+1)
 	}
-	query := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", quoted, cols, strings.Join(placeholders, ","))
-	_, err = d.Pool.Exec(ctx, query, rowArgs...)
-	if err == nil {
-		return true, nil
+	var query string
+	if len(returning) > 0 {
+		query = fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) RETURNING %s", quoted, cols, strings.Join(placeholders, ","), strings.Join(quoteCols(returning), ", "))
+	} else {
+		query = fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", quoted, cols, strings.Join(placeholders, ","))
+	}
+	if len(returning) == 0 {
+		_, err = d.Pool.Exec(ctx, query, rowArgs...)
+		if err == nil {
+			return true, nil, nil
+		}
+	} else {
+		row := d.Pool.QueryRow(ctx, query, rowArgs...)
+		dest := make([]interface{}, len(returning))
+		for i := range returning {
+			dest[i] = new(interface{})
+		}
+		err = row.Scan(dest...)
+		if err == nil {
+			out := make(map[string]interface{}, len(returning))
+			for i, col := range returning {
+				out[col] = *(dest[i].(*interface{}))
+			}
+			return true, out, nil
+		}
 	}
 	if !isConflict(err) {
-		return false, err
+		return false, nil, err
 	}
 	// 冲突则 update
 	n, uerr := d.ExecUpdate(ctx, schema, table, dbCols, keyCols, rowArgs)
 	if uerr != nil {
-		return false, uerr
+		return false, nil, uerr
 	}
 	_ = n
-	return false, nil
+	// 更新路径目前不返回列
+	return false, nil, nil
 }
 
 func quoteCols(cols []string) []string {

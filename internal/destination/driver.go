@@ -12,7 +12,10 @@ type Driver interface {
 	ListTables(ctx context.Context) ([]db.TableInfo, error)
 	ListColumns(ctx context.Context, schema, table string) ([]db.ColumnInfo, error)
 	CreateTableIfNotExists(ctx context.Context, schema, table string, columns []db.ColumnDef) error
-	ExecInsert(ctx context.Context, schema, table string, dbCols []string, rowArgs []interface{}) error
+	// ExecInsert 执行单行 INSERT，returning 指定需要返回的列名（例如自增 id）
+	// 返回值 map 的 key 为列名，value 为对应列值；当 returning 为空时可返回 nil
+	ExecInsert(ctx context.Context, schema, table string, dbCols []string, rowArgs []interface{}, returning []string) (map[string]interface{}, error)
 	ExecUpdate(ctx context.Context, schema, table string, dbCols []string, keyCols []string, rowArgs []interface{}) (int, error)
-	ExecUpsert(ctx context.Context, schema, table string, dbCols []string, keyCols []string, rowArgs []interface{}) (created bool, err error)
+	// ExecUpsert 执行单行 upsert，created 表示是否新插入；returning 同上
+	ExecUpsert(ctx context.Context, schema, table string, dbCols []string, keyCols []string, rowArgs []interface{}, returning []string) (created bool, returned map[string]interface{}, err error)
 }

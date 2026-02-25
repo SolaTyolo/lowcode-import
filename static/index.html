@@ -22,6 +22,7 @@
     .mapping-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
     .mapping-table th, .mapping-table td { border: 1px solid #e2e8f0; padding: 6px 10px; }
     .mapping-table th { background: #f8fafc; text-align: left; }
+    .mapping-table .pk-col { width: 80px; text-align: center; }
     .mapping-table select { width: 100%; max-width: none; }
     .templates-bar { display: none; }
     .msg { margin: 8px 0; padding: 8px; border-radius: 6px; }
@@ -53,9 +54,8 @@
 
   <section id="sectionMapping" style="display:none;">
     <h2>2. 映射配置</h2>
-    <p>选择目标表，并配置「Excel 列 → 数据库列」的映射。</p>
+    <p>选择目标表（实体），配置「Excel 列 → 数据库列」的映射；每列只能映射一次，已被选中的数据库列在其他行中不再展示。</p>
     <div id="mappingContainer"></div>
-    <button type="button" id="btnAddTable">+ 添加一张表的映射</button>
   </section>
 
   <section id="sectionExecute" style="display:none;">
@@ -122,99 +122,120 @@
       return cols;
     }
 
-    let sheetMappings = [];
+    // 每个 Sheet 一个目标表（实体）的映射，按 sheetName 存储
+    let sheetMappingsBySheet = {};
+    let mapping = null;
 
     function renderMappingUI() {
       document.getElementById('sectionMapping').style.display = 'block';
       document.getElementById('sectionExecute').style.display = 'block';
-      const container = document.getElementById('mappingContainer');
-      if (sheetMappings.length === 0) {
-        sheetMappings = [{ tableName: '', mode: 'create', keyColumns: [], columnMap: {} }];
+      if (!currentSheetName) return;
+      if (!sheetMappingsBySheet[currentSheetName]) {
+        sheetMappingsBySheet[currentSheetName] = { tableName: '', mode: 'create', keyColumns: [], columnMap: {} };
       }
+      mapping = sheetMappingsBySheet[currentSheetName];
+      const container = document.getElementById('mappingContainer');
+      const m = mapping;
+      const tableOpts = tables.map(t => `<option value="${escapeHtml(t.schema + '.' + t.table)}" ${(t.schema + '.' + t.table) === m.tableName ? 'selected' : ''}>${t.schema}.${t.table}</option>`).join('');
       const headers = workbook?.[currentSheetName]?.headers || [];
-      container.innerHTML = sheetMappings.map((m, idx) => {
-        const tableOpts = tables.map(t => `<option value="${escapeHtml(t.schema + '.' + t.table)}" ${(t.schema + '.' + t.table) === m.tableName ? 'selected' : ''}>${t.schema}.${t.table}</option>`).join('');
-        const rows = headers.map(h => {
-          return `
-            <tr>
-              <td style="width: 40%;">${escapeHtml(h)}</td>
-              <td>
-                <select data-excel="${escapeAttr(h)}" data-idx="${idx}" class="dbColSelect">
-                  <option value="">-- 不导入 --</option>
-                </select>
-              </td>
-            </tr>`;
-        }).join('');
+      const rows = headers.map(h => {
+        const currentDbCol = (m.columnMap || {})[h] || '';
+        const isKey = (m.keyColumns || []).includes(currentDbCol) && currentDbCol !== '';
         return `
-          <div class="table-mapping-block" data-idx="${idx}">
-            <h4>表 ${idx + 1}</h4>
-            <label>目标表</label>
-            <select class="tableSelect" data-idx="${idx}">${tableOpts}</select>
-            <label>模式</label>
-            <select class="modeSelect" data-idx="${idx}">
-              <option value="create" ${m.mode === 'create' ? 'selected' : ''}>创建(Insert)</option>
-              <option value="update" ${m.mode === 'update' ? 'selected' : ''}>更新(Update)</option>
-              <option value="upsert" ${m.mode === 'upsert' ? 'selected' : ''}>UPSERT</option>
-            </select>
-            <label>列映射（Excel 列 → 数据库列）</label>
-            <table class="mapping-table" data-idx="${idx}">
-              <thead>
-                <tr>
-                  <th>Excel 列</th>
-                  <th>数据库列</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${rows}
-              </tbody>
-            </table>
-            <button type="button" class="btnRemoveTable" data-idx="${idx}">移除</button>
-          </div>`;
+          <tr>
+            <td style="width: 40%;">${escapeHtml(h)}</td>
+            <td>
+              <select data-excel="${escapeAttr(h)}" class="dbColSelect">
+                <option value="">-- 不导入 --</option>
+              </select>
+            </td>
+            <td class="pk-col">
+              <input type="checkbox" class="keyCheck" data-excel="${escapeAttr(h)}" ${isKey ? 'checked' : ''}>
+            </td>
+          </tr>`;
       }).join('');
+      container.innerHTML = `
+        <div class="table-mapping-block">
+          <label>目标表</label>
+          <select class="tableSelect">${tableOpts}</select>
+          <label>模式</label>
+          <select class="modeSelect">
+            <option value="create" ${m.mode === 'create' ? 'selected' : ''}>创建(Insert)</option>
+            <option value="update" ${m.mode === 'update' ? 'selected' : ''}>更新(Update)</option>
+            <option value="upsert" ${m.mode === 'upsert' ? 'selected' : ''}>UPSERT</option>
+          </select>
+          <label>列映射（Excel 列 → 数据库列）</label>
+          <table class="mapping-table">
+            <thead>
+              <tr>
+                <th>Excel 列</th>
+                <th>数据库列</th>
+                <th class="pk-col">主键</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows}
+            </tbody>
+          </table>
+        </div>`;
 
-      sheetMappings.forEach((m, idx) => {
-        const block = container.querySelector(`.table-mapping-block[data-idx="${idx}"]`);
-        if (!block) return;
-        block.querySelector('.tableSelect').onchange = () => { sheetMappings[idx].tableName = block.querySelector('.tableSelect').value; loadColumnsForBlock(idx); };
-        block.querySelector('.modeSelect').onchange = () => { sheetMappings[idx].mode = block.querySelector('.modeSelect').value; };
-        block.querySelectorAll('.dbColSelect').forEach(sel => {
-          const excelCol = sel.dataset.excel;
-          sel.onchange = () => {
-            if (!sheetMappings[idx].columnMap) sheetMappings[idx].columnMap = {};
-            if (sel.value) sheetMappings[idx].columnMap[excelCol] = sel.value;
-            else delete sheetMappings[idx].columnMap[excelCol];
-          };
-        });
-        block.querySelector('.btnRemoveTable')?.addEventListener('click', () => {
-          sheetMappings.splice(idx, 1);
-          renderMappingUI();
-        });
+      const block = container.querySelector('.table-mapping-block');
+      block.querySelector('.tableSelect').onchange = () => { mapping.tableName = block.querySelector('.tableSelect').value; refreshColumnOptions(); };
+      block.querySelector('.modeSelect').onchange = () => { mapping.mode = block.querySelector('.modeSelect').value; };
+      block.querySelectorAll('.dbColSelect').forEach(sel => {
+        const excelCol = sel.dataset.excel;
+        sel.onchange = () => {
+          if (!mapping.columnMap) mapping.columnMap = {};
+          if (sel.value) mapping.columnMap[excelCol] = sel.value;
+          else delete mapping.columnMap[excelCol];
+          updateKeyColumns();
+          refreshColumnOptions();
+        };
+      });
+      block.querySelectorAll('.keyCheck').forEach(chk => {
+        chk.onchange = () => {
+          updateKeyColumns();
+        };
       });
 
-      sheetMappings.forEach((_, idx) => loadColumnsForBlock(idx));
+      refreshColumnOptions();
     }
 
-    async function loadColumnsForBlock(idx) {
-      const m = sheetMappings[idx];
-      if (!m?.tableName) return;
-      const [schema, table] = m.tableName.includes('.') ? m.tableName.split('.') : ['public', m.tableName];
+    function updateKeyColumns() {
+      const block = document.querySelector('.table-mapping-block');
+      if (!block) return;
+      const keys = [];
+      block.querySelectorAll('.mapping-table tbody tr').forEach(row => {
+        const sel = row.querySelector('.dbColSelect');
+        const chk = row.querySelector('.keyCheck');
+        if (!sel || !chk) return;
+        if (chk.checked && sel.value && !keys.includes(sel.value)) keys.push(sel.value);
+      });
+      mapping.keyColumns = keys;
+    }
+
+    // 刷新所有行的数据库列下拉：已被其他行选中的列不再展示
+    async function refreshColumnOptions() {
+      if (!mapping || !mapping.tableName) return;
+      const [schema, table] = mapping.tableName.includes('.') ? mapping.tableName.split('.') : ['public', mapping.tableName];
       const cols = await getColumns(schema, table);
-      const block = document.querySelector(`.table-mapping-block[data-idx="${idx}"]`);
+      const block = document.querySelector('.table-mapping-block');
       if (!block) return;
       const headers = workbook?.[currentSheetName]?.headers || [];
       block.querySelectorAll('.dbColSelect').forEach(sel => {
         const excelCol = sel.dataset.excel;
-        const current = (m.columnMap || {})[excelCol];
-        sel.innerHTML = '<option value="">-- 不导入 --</option>' + cols.map(c =>
+        const current = (mapping.columnMap || {})[excelCol];
+        const usedByOthers = new Set();
+        headers.forEach(h => {
+          if (h !== excelCol && (mapping.columnMap || {})[h]) usedByOthers.add(mapping.columnMap[h]);
+        });
+        const available = cols.filter(c => c.name === current || !usedByOthers.has(c.name));
+        sel.innerHTML = '<option value="">-- 不导入 --</option>' + available.map(c =>
           `<option value="${escapeHtml(c.name)}" ${c.name === current ? 'selected' : ''}>${c.name} (${c.dataType})</option>`
         ).join('');
       });
+      updateKeyColumns();
     }
-
-    document.getElementById('btnAddTable').onclick = () => {
-      sheetMappings.push({ tableName: '', mode: 'create', keyColumns: [], columnMap: {} });
-      renderMappingUI();
-    };
 
     document.getElementById('btnExecute').onclick = async () => {
       if (!fileKey) { showMsg('executeMsg', '请先上传文件', true); return; }
@@ -222,12 +243,14 @@
         name: 'run',
         sheets: [{
           sheetName: currentSheetName,
-          tableMappings: sheetMappings.filter(m => m.tableName && Object.keys(m.columnMap || {}).length > 0).map(m => ({
-            tableName: m.tableName,
-            mode: m.mode,
-            keyColumns: m.keyColumns || [],
-            columnMap: m.columnMap || {}
-          }))
+          tableMappings: mapping.tableName && Object.keys(mapping.columnMap || {}).length > 0
+            ? [{
+                tableName: mapping.tableName,
+                mode: mapping.mode,
+                keyColumns: mapping.keyColumns || [],
+                columnMap: mapping.columnMap || {}
+              }]
+            : []
         }]
       };
       try {

@@ -48,7 +48,6 @@ func (c *Client) req(ctx context.Context, method, path string, body io.Reader) (
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Prefer", "return=minimal")
 	return req, nil
 }
 
@@ -165,7 +164,8 @@ func (c *Client) CreateTableIfNotExists(ctx context.Context, schema, table strin
 }
 
 // ExecInsert POST /rest/v1/{table}
-func (c *Client) ExecInsert(ctx context.Context, schema, table string, dbCols []string, rowArgs []interface{}) error {
+// returning 指定需要从 Supabase 返回的列名；当为空时只检查成功与否
+func (c *Client) ExecInsert(ctx context.Context, schema, table string, dbCols []string, rowArgs []interface{}, returning []string) (map[string]interface{}, error) {
 	row := make(map[string]interface{})
 	for i, col := range dbCols {
 		if i < len(rowArgs) {
@@ -174,7 +174,7 @@ func (c *Client) ExecInsert(ctx context.Context, schema, table string, dbCols []
 	}
 	body, err := json.Marshal([]map[string]interface{}{row})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	path := "/" + table
 	if schema != "" && schema != "public" {
@@ -184,22 +184,38 @@ func (c *Client) ExecInsert(ctx context.Context, schema, table string, dbCols []
 	}
 	req, err := c.req(ctx, http.MethodPost, path, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if schema != "" && schema != "public" {
 		req.Header.Set("Content-Profile", schema)
 		req.Header.Set("Accept-Profile", schema)
 	}
+	// 决定返回策略
+	if len(returning) > 0 {
+		req.Header.Set("Prefer", "return=representation")
+	} else {
+		req.Header.Set("Prefer", "return=minimal")
+	}
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated && resp.StatusCode != 201 {
 		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("supabase insert %s: %s %s", table, resp.Status, string(b))
+		return nil, fmt.Errorf("supabase insert %s: %s %s", table, resp.Status, string(b))
 	}
-	return nil
+	if len(returning) == 0 {
+		return nil, nil
+	}
+	var rows []map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return rows[0], nil
 }
 
 // ExecUpdate PATCH /rest/v1/{table}?key=eq.value
@@ -260,7 +276,8 @@ func (c *Client) ExecUpdate(ctx context.Context, schema, table string, dbCols []
 }
 
 // ExecUpsert POST with Prefer: resolution=merge-duplicates
-func (c *Client) ExecUpsert(ctx context.Context, schema, table string, dbCols []string, keyCols []string, rowArgs []interface{}) (created bool, err error) {
+// created 表示是否为新插入；当 returning 非空时尝试返回一行记录
+func (c *Client) ExecUpsert(ctx context.Context, schema, table string, dbCols []string, keyCols []string, rowArgs []interface{}, returning []string) (created bool, returned map[string]interface{}, err error) {
 	row := make(map[string]interface{})
 	for i, col := range dbCols {
 		if i < len(rowArgs) {
@@ -269,28 +286,44 @@ func (c *Client) ExecUpsert(ctx context.Context, schema, table string, dbCols []
 	}
 	body, err := json.Marshal([]map[string]interface{}{row})
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	path := "/" + table
 	req, err := c.req(ctx, http.MethodPost, path, bytes.NewReader(body))
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	req.Header.Set("Prefer", "resolution=merge-duplicates")
+	// 合并 duplicates，并根据是否需要返回数据设置 Prefer
+	if len(returning) > 0 {
+		req.Header.Set("Prefer", "resolution=merge-duplicates,return=representation")
+	} else {
+		req.Header.Set("Prefer", "resolution=merge-duplicates,return=minimal")
+	}
 	if schema != "" && schema != "public" {
 		req.Header.Set("Content-Profile", schema)
 	}
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
-		return resp.StatusCode == http.StatusCreated, nil
+		created := resp.StatusCode == http.StatusCreated
+		if len(returning) == 0 || resp.StatusCode == http.StatusNoContent {
+			return created, nil, nil
+		}
+		var rows []map[string]interface{}
+		if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
+			return created, nil, err
+		}
+		if len(rows) == 0 {
+			return created, nil, nil
+		}
+		return created, rows[0], nil
 	default:
 		b, _ := io.ReadAll(resp.Body)
-		return false, fmt.Errorf("supabase upsert %s: %s %s", table, resp.Status, string(b))
+		return false, nil, fmt.Errorf("supabase upsert %s: %s %s", table, resp.Status, string(b))
 	}
 }
 
